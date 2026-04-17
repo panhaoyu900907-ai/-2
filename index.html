@@ -278,7 +278,7 @@
       <div class="hero">
         <span class="eyebrow">Countdown Demo</span>
         <h1>倒數計時器</h1>
-        <p class="subtitle">輸入時、分、秒後按下開始，就能立即倒數。你也可以中途暫停、再繼續，或直接重設回原本設定。</p>
+        <p class="subtitle">輸入時、分、秒後按下開始，就能立即倒數。倒數結束時會播放提示音，你也可以中途暫停或重設。</p>
       </div>
 
       <div class="timer-panel">
@@ -318,7 +318,7 @@
             <button class="ghost" id="resetButton">重設</button>
           </div>
 
-          <p class="hint">預設是 5 分鐘。若倒數結束，畫面會提示「時間到」，你可以再輸入新的時間重新開始。</p>
+          <p class="hint">提示音會在你按過開始後解鎖。若電腦仍沒聲音，請確認瀏覽器分頁和系統音量沒有被靜音。</p>
         </section>
       </div>
     </section>
@@ -345,6 +345,8 @@
     let initialSeconds = 300;
     let timerId = null;
     let isRunning = false;
+    let audioContext = null;
+    let audioUnlocked = false;
 
     function pad(value) {
       return String(value).padStart(2, "0");
@@ -378,6 +380,95 @@
       return (hours * 3600) + (minutes * 60) + seconds;
     }
 
+    function ensureAudioContext() {
+      if (!audioContext) {
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContextClass) {
+          return null;
+        }
+        audioContext = new AudioContextClass();
+      }
+      return audioContext;
+    }
+
+    async function unlockAudio() {
+      const context = ensureAudioContext();
+      if (!context) {
+        return false;
+      }
+
+      try {
+        if (context.state === "suspended") {
+          await context.resume();
+        }
+
+        const oscillator = context.createOscillator();
+        const gain = context.createGain();
+
+        oscillator.type = "sine";
+        oscillator.frequency.value = 440;
+        gain.gain.value = 0.0001;
+
+        oscillator.connect(gain);
+        gain.connect(context.destination);
+
+        oscillator.start();
+        oscillator.stop(context.currentTime + 0.01);
+
+        audioUnlocked = true;
+        return true;
+      } catch (error) {
+        console.error("Audio unlock failed:", error);
+        return false;
+      }
+    }
+
+    function playBeepTone(frequency, startAt, duration, volume) {
+      const context = ensureAudioContext();
+      if (!context) {
+        return;
+      }
+
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+
+      oscillator.type = "sine";
+      oscillator.frequency.setValueAtTime(frequency, startAt);
+
+      gain.gain.setValueAtTime(0.0001, startAt);
+      gain.gain.exponentialRampToValueAtTime(volume, startAt + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, startAt + duration);
+
+      oscillator.connect(gain);
+      gain.connect(context.destination);
+
+      oscillator.start(startAt);
+      oscillator.stop(startAt + duration + 0.02);
+    }
+
+    async function playAlarm() {
+      const context = ensureAudioContext();
+      if (!context) {
+        return;
+      }
+
+      if (!audioUnlocked) {
+        const unlocked = await unlockAudio();
+        if (!unlocked) {
+          return;
+        }
+      }
+
+      if (context.state === "suspended") {
+        await context.resume();
+      }
+
+      const startAt = context.currentTime + 0.02;
+      playBeepTone(880, startAt, 0.18, 0.08);
+      playBeepTone(660, startAt + 0.24, 0.18, 0.08);
+      playBeepTone(990, startAt + 0.48, 0.28, 0.1);
+    }
+
     function stopTimer() {
       if (timerId) {
         clearInterval(timerId);
@@ -394,12 +485,15 @@
       timeBox.classList.remove("flash");
       void timeBox.offsetWidth;
       timeBox.classList.add("flash");
+      playAlarm();
     }
 
-    function startTimer() {
+    async function startTimer() {
       if (isRunning) {
         return;
       }
+
+      await unlockAudio();
 
       if (remainingSeconds <= 0) {
         initialSeconds = readInputs();
@@ -454,14 +548,14 @@
       });
     });
 
-    startButton.addEventListener("click", () => {
+    startButton.addEventListener("click", async () => {
       if (!isRunning && remainingSeconds === initialSeconds) {
         initialSeconds = readInputs();
         remainingSeconds = initialSeconds;
         renderTime(remainingSeconds);
       }
 
-      startTimer();
+      await startTimer();
     });
 
     pauseButton.addEventListener("click", pauseTimer);
